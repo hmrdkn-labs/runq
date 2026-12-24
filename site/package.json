@@ -1,0 +1,13 @@
+{
+  "name": "runq-site",
+  "private": true,
+  "type": "module",
+  "description": "runq.hamardikan.com: static pages on a Cloudflare Worker.",
+  "scripts": {
+    "build": "bun scripts/build.ts",
+    "deploy": "bun run build && cf deploy ./dist"
+  },
+  "devDependencies": {
+    "cf": "^1.2.0"
+  }
+}

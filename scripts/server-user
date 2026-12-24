@@ -1,0 +1,47 @@
+#!/bin/bash
+# Run once on each server, with sudo: creates the user "runq", who runs the throwaway VMs for
+# runq and can do nothing else there.
+#
+#   1. adds the user runq, with no password and only the group kvm (for /dev/kvm):
+#      not sudo, docker or libvirt, so it cannot become root;
+#   2. lets it run jobs without being logged in (linger);
+#   3. adds /var/lib/runq-away, where the user who ran sudo can switch the jobs off;
+#   4. copies the VM image that user has already built;
+#   5. checks all of this, and prints what it found.
+#
+# It changes no other user, service, firewall or disk. To undo it:
+#   sudo loginctl disable-linger runq; sudo userdel -r runq; sudo rm -r /var/lib/runq-away
+set -euo pipefail
+[ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ] || { echo "Run it with sudo." >&2; exit 1; }
+owner=$SUDO_USER
+owner_home=$(getent passwd "$owner" | cut -d: -f6)
+
+if ! getent passwd runq >/dev/null; then
+  useradd --create-home --shell /bin/bash --comment "Throwaway VMs for runq" runq
+fi
+usermod --lock --groups kvm runq # sets the whole list, so it also leaves any other group
+home=$(getent passwd runq | cut -d: -f6)
+chmod 700 "$home"
+loginctl enable-linger runq
+
+install -d -o "$owner" -g "$owner" -m 755 /var/lib/runq-away
+install -d -o runq -g runq -m 700 "$home/.cache" "$home/.cache/runq-away" "$home/.cache/runq-away/images"
+for image in "$owner_home"/.cache/runq-away/images/*.qcow2; do
+  [ -e "$image" ] && install -o runq -g runq -m 600 "$image" "$home/.cache/runq-away/images/"
+done
+
+echo "--- check"
+failed=0
+check() { if "${@:2}" >/dev/null 2>&1; then echo "ok    $1"; else echo "WRONG $1"; failed=1; fi; }
+as() { runuser -u runq -- "$@"; }
+check "groups are only runq and kvm: $(id -nG runq)" test "$(id -nG runq | tr ' ' '\n' | sort | tr '\n' ' ')" = "kvm runq "
+check "it can use /dev/kvm" as test -w /dev/kvm
+check "it cannot use sudo" bash -c '! runuser -u runq -- sudo -n true'
+check "it cannot read $owner_home" bash -c "! runuser -u runq -- ls '$owner_home'"
+check "it cannot use docker" bash -c '! runuser -u runq -- test -w /var/run/docker.sock'
+# The socket itself may be open to everyone; what counts is whether the service lets it in.
+check "it cannot use libvirt" bash -c 'command -v virsh && ! timeout 10 runuser -u runq -- virsh -c qemu:///system list </dev/null'
+check "its jobs can run without a login" test "$(loginctl show-user runq -p Linger --value)" = yes
+check "it has a VM image" bash -c "ls '$home'/.cache/runq-away/images/*.qcow2"
+[ "$failed" = 0 ] && echo "Done. Nothing else is needed here." || echo "Something is not right yet: see above."
+exit "$failed"

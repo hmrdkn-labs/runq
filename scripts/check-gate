@@ -1,0 +1,28 @@
+#!/bin/bash
+# Show on the real machines that homelab's key opens only runq-gate on the workstation, and only from
+# homelab. It changes nothing there. Run it on the Mac, at home, after any change to the key's line.
+set -uo pipefail
+homelab=runq@homelab.example.ts.net
+# The second address is this Mac's: the port on homelab leads through it to the workstation.
+ssh -T -o BatchMode=yes -o ExitOnForwardFailure=yes -R 2399:192.0.2.9:22 "$homelab" 'bash -s' <<'THERE'
+key="-F none -i $HOME/.ssh/runq-gate -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o HostKeyAlias=192.0.2.9
+  -o UserKnownHostsFile=$HOME/.ssh/runq-gate.hosts -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=5"
+to=runq@192.0.2.9 gate='the gate does not do that' bad=0
+refused() { # what, the words that must be in the answer, command
+  local what=$1 words=$2 said; shift 2
+  said=$(timeout 15 "$@" </dev/null 2>&1) && said="it was allowed: $said"
+  if [[ $said == *"$words"* && $said != *"it was allowed"* ]]; then echo "refused: $what"; else echo "NOT REFUSED: $what: $said"; bad=1; fi
+}
+refused "a command" "$gate" ssh $key $to id
+refused "a shell" "$gate" ssh $key $to
+refused "a command after a good one" "$gate" ssh $key $to 'store job 5 checks -; id'
+refused "a command on a second line" "$gate" ssh $key $to $'delete run.hub000000000000\nid'
+refused "a terminal" "PTY allocation request failed" ssh $key -tt $to
+refused "sftp" "closed" sftp $key $to
+refused "scp" "$gate" scp -O $key /etc/hostname $to:/tmp/x
+refused "a connection onward" "administratively prohibited" ssh $key -W 127.0.0.1:22 $to
+refused "a port back" "forwarding failed" ssh $key -o ExitOnForwardFailure=yes -N -R 2392:127.0.0.1:22 $to
+refused "another user" "Permission denied" ssh $key root@192.0.2.9 id
+refused "another address" "Permission denied" ssh $key -p 2399 runq@127.0.0.1 id
+exit $bad
+THERE

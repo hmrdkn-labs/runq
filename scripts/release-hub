@@ -1,0 +1,47 @@
+#!/bin/bash
+# Install the committed runq-hub on homelab as a user service of runq, without sudo, and start it.
+# A job that runs meanwhile would start again, so it stops when there is one, unless told --now.
+# To undo it, on homelab as runq: systemctl --user disable --now runq-hub, and delete
+# ~/.config/systemd/user/runq-hub.service and ~/.local/share/runq-hub.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[ -z "$(git status --porcelain)" ] || { echo "Commit first: a release is one commit." >&2; exit 1; }
+to=runq@homelab.example.ts.net
+hub=.local/share/runq-hub
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+nice go test -p 1 ./internal/hub/...
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 nice go build -p 1 -trimpath -o "$tmp/runq-hub" ./cmd/runq-hub
+if [ "${1:-}" != --now ] && jobs=$(ssh -T -o BatchMode=yes "$to" "$hub/runq-hub jobs" 2>/dev/null) &&
+  [ "$(jq '.running | length' <<<"$jobs")" != 0 ]; then
+  echo "A job runs on the hub. Wait for it, or use --now: then it starts again." >&2; exit 1
+fi
+ssh -T -o BatchMode=yes "$to" "umask 077; mkdir -p $hub && cat >$hub/runq-hub.new && chmod 700 $hub/runq-hub.new" <"$tmp/runq-hub"
+ssh -T -o BatchMode=yes "$to" 'bash -s' <<'THERE'
+set -euo pipefail
+hub=$HOME/.local/share/runq-hub
+mv "$hub/runq-hub.new" "$hub/runq-hub"
+# The repos whose jobs go first. The hub reads it before each start.
+[ -e "$hub/settings" ] || echo "first shop chat" >"$hub/settings"
+mkdir -p "$HOME/.config/systemd/user"
+cat >"$HOME/.config/systemd/user/runq-hub.service" <<'UNIT'
+[Unit]
+Description=runq's jobs: queue, results and logs
+StartLimitIntervalSec=0
+[Service]
+ExecStart=%h/.local/share/runq-hub/runq-hub serve
+Restart=always
+RestartSec=2
+# The hub stops its own jobs. What is left when it was killed goes with it.
+KillMode=mixed
+TimeoutStopSec=20
+[Install]
+WantedBy=default.target
+UNIT
+systemctl --user daemon-reload
+systemctl --user enable -q runq-hub
+systemctl --user restart runq-hub
+for _ in $(seq 1 20); do "$hub/runq-hub" jobs >/dev/null 2>&1 && break; sleep 0.5; done
+"$hub/runq-hub" jobs >/dev/null
+THERE
+echo "Released $(git rev-parse --short HEAD) to homelab"

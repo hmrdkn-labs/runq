@@ -1,0 +1,29 @@
+#!/bin/bash
+# Install the committed runq-gate on the workstation: the one program that homelab's key can start there.
+# With --key it also makes that key, on homelab, and allows it. A plain release never does, so a key
+# that was taken away stays away. To take it away:
+#   ssh runq@workstation.example.ts.net 'rm -f ~/.ssh/authorized_keys'
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[ -z "$(git status --porcelain)" ] || { echo "Commit first: a release is one commit." >&2; exit 1; }
+workstation=runq@workstation.example.ts.net homelab=runq@homelab.example.ts.net
+on() { ssh -T -o BatchMode=yes "$@"; }
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+nice go test -p 1 ./internal/away/server
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 nice go build -p 1 -trimpath -o "$tmp/runq-gate" ./cmd/runq-gate
+on "$workstation" 'umask 077; d=~/.local/share/runq-gate; mkdir -p $d && cat >$d/new && chmod 700 $d/new && mv $d/new $d/runq-gate' <"$tmp/runq-gate"
+echo "Released $(git rev-parse --short HEAD) to the workstation"
+[ "${1:-}" = --key ] || exit 0
+
+# The key is made on homelab and never leaves it. homelab knows the workstation by its host key, which
+# comes over Tailscale and not from the home network.
+host=$(on "$workstation" 'cut -d" " -f1,2 /etc/ssh/ssh_host_ed25519_key.pub')
+key=$(on "$homelab" "umask 077; mkdir -p ~/.ssh; cd ~/.ssh
+  [ -e runq-gate ] || ssh-keygen -q -t ed25519 -N '' -C runq-hub@homelab -f runq-gate
+  echo '192.0.2.9 $host' >runq-gate.hosts
+  cat runq-gate.pub")
+[[ $key =~ ^ssh-ed25519\ [A-Za-z0-9+/=]+\ runq-hub@homelab$ ]] || { echo "homelab gave no key" >&2; exit 1; }
+on "$workstation" 'umask 077; mkdir -p ~/.ssh; cat >~/.ssh/new && mv ~/.ssh/new ~/.ssh/authorized_keys' \
+  <<<"restrict,from=\"192.0.2.10\",command=\"/home/runq/.local/share/runq-gate/runq-gate\" $key"
+echo "homelab's key is allowed"
