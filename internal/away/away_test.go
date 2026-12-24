@@ -131,6 +131,28 @@ func TestFailures(t *testing.T) {
 	}
 }
 
+// A random test that found a counterexample has failed, whatever other cases say later.
+func TestCases(t *testing.T) {
+	const found = "error: Property failed after 1421 tests\n{ seed: -14, path: \"1420:2\", endOnFailure: true }\nCounterexample: [[{\"a\":1}]]\nShrunk 7 time(s)\n"
+	const want = `pairs [a]: { seed: -14, path: "1420:2", endOnFailure: true }`
+	for name, c := range map[string]struct {
+		output string
+		want   []string
+	}{
+		"found, and repeated at the end": {"(pass) x [1ms]\n" + found + "(fail) pairs [a] [132.30ms]\n\n1 tests failed:\n" + found + "(fail) pairs [a] [132.30ms]\n", []string{want}},
+		"beside a plain failure":         {"error: x\n(fail) plain [1.00ms]\n" + found + "(fail) pairs [a]\n", []string{want}},
+		"a plain failure after it":       {found + "(fail) pairs [a]\nerror: x\n(fail) plain [1.00ms]\n", []string{want}},
+		"a plain failure":                {"error: expect(received).toBe(expected)\n(fail) pairs [1.00ms]\n", []string{}},
+		"its own time limit":             {found + "Got error: Property timeout: exceeded limit of 100 milliseconds\n(fail) pairs [1.00ms]\n", []string{}},
+		"a passing test prints it":       {found + "(pass) shows its message [1.00ms]\nerror: x\n(fail) plain\n", []string{}},
+		"interrupted":                    {"error: Property interrupted after 9 tests\n{ seed: 3 }\n(fail) pairs\n", []string{}},
+	} {
+		if got := cases([]byte(c.output)); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
 // checkout makes a repo with one committed file, and puts a stand-in for ssh first on the PATH.
 func checkout(t *testing.T, ssh string) string {
 	t.Helper()
@@ -202,6 +224,7 @@ func TestRun(t *testing.T) {
 		"nothing back": {send + `exit 0`, false, false, "its result was not complete", false},
 		"left out":     {send + back("0", ` 1 pass\n 1 skip\n 0 fail\nRan 2 tests across 1 file. [1.00ms]\n`), false, false, "it left tests out there", false},
 		"failed":       {send + back("1", `Ran 2 tests across 1 file. [1.00ms]\n`), false, true, "the tests did not pass there", false},
+		"random case":  {send + back("1", `Property failed after 3 tests\n{ seed: 1, path: "2" }\n(fail) a\nRan 2 tests across 1 file. [1.00ms]\n`), false, true, "the tests did not pass there", false},
 		"gave way":     {send + `echo "runq-away: someone is using it" >&2; echo "line 1: Killed" >&2; exit 75`, false, false, "someone is using it", false},
 		"full, then free": {send + `n=$(cat "$SENT.n" 2>/dev/null || echo 0); echo $((n+1)) >"$SENT.n"; [ $n -lt 2 ] && { echo "runq-away: 5 jobs run there already" >&2; exit 77; }; ` +
 			back("0", `Ran 2 tests across 1 file. [1.00ms]\n`), true, false, "", false},
@@ -218,7 +241,7 @@ func TestRun(t *testing.T) {
 			if r.Passed != c.passed || r.Failed != c.failed || r.Why != c.why {
 				t.Fatalf("%+v", r)
 			}
-			if printed := out.Len()+errs.Len() > 0; printed != c.passed {
+			if printed := out.Len()+errs.Len() > 0; printed != (c.passed || name == "random case") || (name == "random case") != (len(r.Cases) == 1) {
 				t.Fatalf("printed %q %q", out.String(), errs.String())
 			}
 			if c.passed {

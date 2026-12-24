@@ -131,6 +131,7 @@ type Result struct {
 	Why    string   // when not passed: what to tell before the Mac does it
 	Failed bool     // the tests ran there and did not pass
 	Tests  []string // the first of those, as Bun names them
+	Cases  []string // random tests among them that found a case which breaks them, with the way to repeat it
 	Slow   []string // tests that passed, but not within Bun's own limit
 	On     string
 	Again  []string // the command that repeats only the files that failed there
@@ -162,7 +163,8 @@ func Cleared(name string) bool { _, ok := projects[name]; return ok }
 // Long tells whether the jobs of a project take long, and so leave the last place of a server free.
 func Long(name string) bool { return projects[name].long }
 
-// Run sends the checkout, runs its tests there and prints their output only when they passed. state
+// Run sends the checkout, runs its tests there and prints their output when that is the result: they
+// passed, or a random test found a case that breaks it. state
 // is told where they run, or why they wait. They stop waiting when free says that this Mac could run
 // them now.
 func Run(ctx context.Context, name, top, dir string, t Tests, limit time.Duration, state func(on, why string), free func() bool, stdout, stderr io.Writer) Result {
@@ -202,22 +204,33 @@ func Run(ctx context.Context, name, top, dir string, t Tests, limit time.Duratio
 		return Result{Why: err.Error()}
 	case r.code != "0":
 		output := append(r.out, r.err...)
-		return Result{Failed: true, Sent: true, Why: "the tests did not pass there", Tests: failures(output), Again: t.again(top, output), Output: output}
+		f := Result{Failed: true, Sent: true, Why: "the tests did not pass there", Tests: failures(output), Cases: cases(output), Output: output}
+		if len(f.Cases) == 0 {
+			f.Again = t.again(top, output)
+		} else if err = t.print(r, stdout, stderr); err != nil { // this is the result
+			f.Why = err.Error()
+		}
+		return f
 	case t.bun && !ran.Match(r.err) && !ran.Match(r.out):
 		return Result{Sent: true, Why: "it printed no test result"}
 	case skipped.Match(r.err) || skipped.Match(r.out):
 		// A test may ask for a variable or a program that only this Mac has.
 		return Result{Sent: true, Why: "it left tests out there"}
 	}
-	if t.Log != "" {
-		if err = os.WriteFile(t.Log, append(r.out, r.err...), 0600); err != nil {
-			return Result{Why: "its log could not be written"}
-		}
-	} else {
-		stdout.Write(r.out)
-		stderr.Write(r.err)
+	if err = t.print(r, stdout, stderr); err != nil {
+		return Result{Why: err.Error()}
 	}
 	return Result{Passed: true, On: s.Name, Slow: slow(append(r.out, r.err...))}
+}
+
+func (t Tests) print(r result, stdout, stderr io.Writer) error {
+	if t.Log == "" {
+		stdout.Write(r.out)
+		stderr.Write(r.err)
+	} else if os.WriteFile(t.Log, append(r.out, r.err...), 0600) != nil {
+		return errors.New("its log could not be written")
+	}
+	return nil
 }
 
 // Bun stops a test after 5 s unless told otherwise. It runs half as fast there, and slower still
@@ -513,6 +526,29 @@ func failures(output []byte) []string {
 }
 
 var failed = regexp.MustCompile(`(?m)^\(fail\) (.+?)(?: \[[\d.]+m?s\])?$`)
+
+// cases names the tests of fast-check that found a counterexample. A second run draws other cases, so
+// its pass says nothing about this one. Only fast-check's own time limit may be the server's fault.
+func cases(output []byte) []string {
+	found, from := []string{}, 0
+	for _, at := range verdict.FindAllSubmatchIndex(output, -1) {
+		block := output[from:at[0]]
+		from = at[1]
+		m := counterexample.FindSubmatch(block)
+		if m == nil || at[2] < 0 || bytes.Contains(block, []byte("Property timeout: exceeded limit of ")) {
+			continue
+		}
+		if c := string(output[at[2]:at[3]]) + ": " + string(m[1]); !slices.Contains(found, c) {
+			found = append(found, c)
+		}
+	}
+	return found
+}
+
+// verdict ends what Bun prints about one test; its name is kept when it failed.
+var verdict = regexp.MustCompile(`(?m)^\((?:(?:pass|skip|todo)\) .+|fail\) (.+?)(?: \[[\d.]+m?s\])?)$`)
+
+var counterexample = regexp.MustCompile(`Property failed after \d+ tests\n\s*(\{ seed: .+\})`)
 
 // Bun ends every whole run with this line.
 var ran = regexp.MustCompile(`(?m)^Ran \d+ tests? across \d+ files?\.`)

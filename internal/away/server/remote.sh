@@ -43,8 +43,10 @@ clean() {
 place() { # project, and for whom the last one is kept: "", others, always
   local n room=0 own=0
   slot=
-  # Three jobs for four cores. With five on the workstation's six, each took half as long again.
-  slots=$(($(lscpu -p=CORE | grep -v '^#' | sort -u | wc -l) * 3 / 4))
+  # Three jobs for four cores, or as many as the file "slots" says. 0: none, and those that run go on.
+  slots=$(cat "$base/slots" 2>/dev/null)
+  [[ $slots =~ ^[0-9]+$ ]] || slots=$(($(lscpu -p=CORE | grep -v '^#' | sort -u | wc -l) * 3 / 4))
+  [ "$slots" -gt 0 ] || no "it takes no jobs for now"
   for ((n = 1; n <= slots; n++)); do exec 9<>"$base/slot$n.lock"; flock -n 9 && { slot=$n; break; }; done
   [ -n "$slot" ] || no "$slots jobs run there already" 77
   # While another project waits ("others"), none takes the last place beside its own jobs. A project
@@ -150,6 +152,9 @@ run)
   place "${7:-}" "${8:-}"
   echo "${7:-}" >"$base/slot$slot.lock"
   [ "$(awk '/^MemAvailable/ { print int($2 / 1024) }' /proc/meminfo)" -ge $((memory + 4000)) ] || no "it has too little memory free"
+  # A VM that has just started takes little yet, so what all may take must fit too.
+  promised=$(pgrep -u "$(id -u)" -a qemu-system | grep -oE -- ' -m [0-9]+' | awk '{ sum += $2 } END { print sum + 0 }')
+  [ $((promised + memory + 4000)) -le "$(awk '/^MemTotal/ { print int($2 / 1024) }' /proc/meminfo)" ] || no "the jobs there may need all its memory" 77
 
   case ${9:-} in
   "") pack "$dir/input.tar" "$version" ;;

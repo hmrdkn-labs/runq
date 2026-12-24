@@ -13,10 +13,10 @@ flowchart LR
     page["status page, tells the agent"]
   end
   subgraph lab["homelab"]
-    hub["runq-hub: keeps jobs and results"] --> vm1["VMs, 3 at once"]
+    hub["runq-hub: keeps jobs and results"] --> vm1["VMs, none for now"]
   end
   subgraph pc["workstation"]
-    gate["runq-gate: store, start, delete"] --> vm2["VMs, 4 at once"]
+    gate["runq-gate: store, start, delete"] --> vm2["VMs, 6 at once"]
   end
   runq -- "runq send" --> hub
   hub -- "narrow key, home network" --> gate
@@ -52,7 +52,8 @@ flowchart LR
 1. **Pack.** `runq` makes one archive of the files git tracks or would add. Git history, ignored files and
    `.env` stay here. A file named like a secret or a database stops the job. Repos with private files send
    only committed work. Only listed projects may leave.
-2. **Find a place.** Four jobs at once on the workstation, three on homelab. A server needs 10 GB of free
+2. **Find a place.** Six jobs at once on the workstation. None on homelab since 2026-12-24, because its fan is
+   loud; the file `slots` on each server says how many. A server needs 10 GB of free
    disk, and 4 GB of free memory beyond what the job asks for.
 3. **Install packages,** outside the VM and without running their scripts. The result is a disk that later
    jobs with the same lock file use again. For the hub's jobs homelab does this and sends the disk, so the
@@ -114,7 +115,9 @@ repeats that ran to their end.
 So repeating a whole suite was nearly all waste. Now:
 
 - After a failure there, the test files that failed run here first. If they fail again, that is the
-  result. Only if they pass, the whole suite runs.
+  result. Only if they pass, the whole suite runs, and the output names what passed at the second try.
+- A random test (fast-check) that found a case which breaks it stays failed, with its seed and path. A
+  second run would try other cases. Until the evening of 12-24 such a failure could end as a pass.
 - Its output is kept and its path printed at once, so an agent can start on the fix.
 - A job stops waiting for the workstation as soon as the Mac is free. Before, 18 jobs waited 58 minutes
   for nothing, 9 of them while the Mac was free.
@@ -124,7 +127,7 @@ So repeating a whole suite was nearly all waste. Now:
 
 | | workstation | homelab |
 |---|---|---|
-| Most memory all jobs may take, at 4 GB each | 20 of 30 GB | 15 of 22 GB |
+| Memory of all VMs, at 4 GB each | 24 of 31 GB | none for now |
 | Disk in use | 9.2 GB | 7.3 GB |
 | of that, VM images (824 MB each, two are old) | 2.4 GB | 2.4 GB |
 
@@ -154,6 +157,7 @@ cat ~/.cache/check/heavy.lock.queue/all-*.jsonl |
 |---|---|
 | See what runs and waits | `runq status`, `runq jobs` |
 | Keep one job on the Mac | `RUNQ_HERE=1` before the command |
-| Switch a server off | `touch ~/.cache/runq-away/stop` there, as user `runq` |
+| Change how many jobs a server takes | `echo 6 >~/.cache/runq-away/slots` there, as user `runq`. With 0 the running ones end first |
+| Switch a server off, and stop its jobs | `touch ~/.cache/runq-away/stop` there, as user `runq` |
 | Take homelab's key away | `ssh runq@workstation.example.ts.net 'rm -f ~/.ssh/authorized_keys'` |
 | Release a change | `go install ./cmd/runq` (Mac), `scripts/release-hub`, `scripts/release-gate` |

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -143,23 +144,43 @@ func run(args []string) int {
 	if vm.id != "" {
 		return inVM(argv, o, vm)
 	}
+	var there away.Result
 	if o.Class == "test" {
-		passed, again := elsewhere(argv, o.Limit)
-		if passed {
-			return 0
+		there = elsewhere(argv, o.Limit)
+	}
+	return settle(there, argv, func(argv []string) int {
+		if dir, err := os.Getwd(); err == nil {
+			advise(dir, argv, o.Class)
 		}
-		// The files that failed there may only confirm that. If they pass here, all tests run.
-		if again != nil {
-			if code := queue.Default().Run(again, o); code != 0 {
-				return code
-			}
-			fmt.Fprintln(os.Stderr, "runq: those files pass here, so now all tests run")
+		return queue.Default().Run(argv, o)
+	}, os.Stderr)
+}
+
+// settle makes one result of what the tests did there and, where that is not enough, do here.
+func settle(there away.Result, argv []string, here func([]string) int, say io.Writer) int {
+	switch {
+	case there.Passed:
+		return 0
+	case len(there.Cases) > 0:
+		return 1
+	}
+	// The files that failed there may only confirm that. If they pass here, all tests run.
+	if there.Again != nil {
+		if code := here(there.Again); code != 0 {
+			return code
+		}
+		fmt.Fprintln(say, "runq: those files pass here, so now all tests run")
+	}
+	code := here(argv)
+	if code == 0 && there.Failed { // whoever saves passes must not save this one
+		if len(there.Tests) == 0 {
+			there.Tests = []string{"(it named no test)"}
+		}
+		for _, name := range there.Tests {
+			fmt.Fprintf(say, "runq: passed at the second try: %s\n", name)
 		}
 	}
-	if dir, err := os.Getwd(); err == nil {
-		advise(dir, argv, o.Class)
-	}
-	return queue.Default().Run(argv, o)
+	return code
 }
 
 // advise names the way to a server for a job that this Mac would better not do. runq does not send
@@ -368,17 +389,16 @@ func jobs(asJSON bool) int {
 	return 0
 }
 
-// elsewhere tells whether the workstation ran these tests and they passed. If not, they run here, and
-// again first, when it is there: the files that failed.
-func elsewhere(argv []string, limit time.Duration) (passed bool, again []string) {
+// elsewhere lets the workstation run these tests when it can, and says what came of it.
+func elsewhere(argv []string, limit time.Duration) (r away.Result) {
 	dir, err := os.Getwd()
 	if err != nil || os.Getenv("RUNQ_HERE") != "" {
-		return false, nil
+		return r
 	}
 	top := queue.Checkout(dir)
 	tests, ok := away.Can(queue.Project(dir), top, argv)
 	if !ok {
-		return false, nil
+		return r
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
@@ -386,7 +406,7 @@ func elsewhere(argv []string, limit time.Duration) (passed bool, again []string)
 	job := q.Leave(away.Host(), "test", dir, argv)
 	job.Image = away.Current // in the record, and so that others see it wait
 	q.Move(&job, away.Host(), "")
-	r := away.Run(ctx, queue.Project(dir), top, dir, tests, limit, func(on, why string) { q.Move(&job, on, why) }, func() bool { return q.Free(queue.Room) }, os.Stdout, os.Stderr)
+	r = away.Run(ctx, queue.Project(dir), top, dir, tests, limit, func(on, why string) { q.Move(&job, on, why) }, func() bool { return q.Free(queue.Room) }, os.Stdout, os.Stderr)
 	switch {
 	case r.Passed:
 		q.Return(job, "finished", 0, "")
@@ -394,7 +414,7 @@ func elsewhere(argv []string, limit time.Duration) (passed bool, again []string)
 			fmt.Fprintf(os.Stderr, "runq: took over 5 s there, more than Bun allows by itself: %s\n", name)
 		}
 		fmt.Fprintf(os.Stderr, "runq: passed on the %s\n", r.On)
-		return true, nil
+		return r
 	case ctx.Err() == context.Canceled:
 		q.Return(job, "cancelled", 130, "")
 		os.Exit(130)
@@ -411,12 +431,19 @@ func elsewhere(argv []string, limit time.Duration) (passed bool, again []string)
 	if f := keep(r.Output); f != "" {
 		fmt.Fprintf(os.Stderr, "runq: its whole output there: %s\n", f)
 	}
+	if len(r.Cases) > 0 {
+		for _, c := range r.Cases {
+			fmt.Fprintf(os.Stderr, "runq: a random test found a case that breaks it: %s\n", c)
+		}
+		fmt.Fprintf(os.Stderr, "runq: failed on the %s. It does not run again, because other cases would prove nothing. The seed and path repeat this one\n", away.Host())
+		return r
+	}
 	what := "Running it here"
 	if r.Again != nil {
 		what = "The files that failed run here first"
 	}
 	fmt.Fprintf(os.Stderr, "runq: not on the %s: %s. %s.\n", away.Host(), r.Why, what)
-	return false, r.Again
+	return r
 }
 
 // keep stores the output of a run that failed on a server, and only the last 20 of them.
