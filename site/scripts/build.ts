@@ -103,10 +103,10 @@ function hours() {
 }
 
 // The map of the machines, on How it works.
-const map = `<div class="map" tabindex="0" role="group" aria-label="Map of the machines"><svg viewBox="0 0 1100 470" role="img" aria-label="The Mac holds the agents and the line. runq run goes from the Mac straight to the workstation. runq send goes to the hub on the small server, which gives the job to the workstation or runs it itself.">
+const map = `<div class="map" tabindex="0" role="group" aria-label="Map of the machines"><svg viewBox="0 0 1100 470" role="img" aria-label="The Mac holds the agents and the line. runq run goes from the Mac straight to the workstation. runq send goes to the hub on the small server, which gives the job to the workstation.">
 <rect class="box" x="0" y="0" width="390" height="470" rx="6"/><text class="name" x="48" y="58">The Mac</text><text class="soft" x="48" y="88">coding agents, and runq</text><text x="48" y="216">The line: one large job at a time</text><rect class="job here" x="48" y="236" width="34" height="34" rx="6"/><rect class="job here" x="92" y="236" width="34" height="34" rx="6"/><rect class="job here" x="136" y="236" width="34" height="34" rx="6"/><rect class="job here" x="180" y="236" width="34" height="34" rx="6"/><rect class="job here" x="224" y="236" width="34" height="34" rx="6"/><rect class="job here" x="268" y="236" width="34" height="34" rx="6"/>
-<rect class="box" x="712" y="0" width="388" height="180" rx="6"/><text class="name" x="760" y="52">The workstation</text><text class="soft" x="760" y="82">four VMs, when nobody uses it</text><rect class="job" x="760" y="104" width="34" height="34" rx="6"/><rect class="job" x="808" y="104" width="34" height="34" rx="6"/><rect class="job" x="856" y="104" width="34" height="34" rx="6"/><rect class="free" x="904" y="104" width="34" height="34" rx="6"/>
-<rect class="box" x="712" y="280" width="388" height="190" rx="6"/><text class="name" x="760" y="332">The small server</text><text class="soft" x="760" y="362">the hub, and three VMs</text><rect class="job small" x="760" y="384" width="34" height="34" rx="6"/><rect class="job small" x="808" y="384" width="34" height="34" rx="6"/><rect class="job small" x="856" y="384" width="34" height="34" rx="6"/>
+<rect class="box" x="712" y="0" width="388" height="180" rx="6"/><text class="name" x="760" y="52">The workstation</text><text class="soft" x="760" y="82">six VMs, when nobody uses it</text><rect class="job" x="760" y="104" width="34" height="34" rx="6"/><rect class="job" x="808" y="104" width="34" height="34" rx="6"/><rect class="job" x="856" y="104" width="34" height="34" rx="6"/><rect class="job" x="904" y="104" width="34" height="34" rx="6"/><rect class="job" x="952" y="104" width="34" height="34" rx="6"/><rect class="free" x="1000" y="104" width="34" height="34" rx="6"/>
+<rect class="box" x="712" y="280" width="388" height="190" rx="6"/><text class="name" x="760" y="332">The small server</text><text class="soft" x="760" y="362">the hub, and no VMs for now</text>
 <path class="run" d="M390 90H694"/><path class="tip-run" d="M712 90l-20-9v18z"/><text x="414" y="76">runq run: the agent waits</text>
 <path class="send" d="M390 400H694"/><path class="tip-send" d="M712 400l-20-9v18z"/><text x="414" y="386">runq send: the agent leaves</text>
 <path class="send" d="M906 280V198"/><path class="tip-send" d="M906 180l-9 20h18z"/><text x="926" y="238">one narrow key</text>
@@ -127,7 +127,7 @@ const pages: Page[] = [
     title: "runq: get heavy jobs off your Mac",
     about: "A job queue for a Mac full of coding agents. It runs their builds and tests in throwaway VMs on spare computers.",
     body: `<div class="hero"><h1>Get heavy jobs off the Mac</h1>
-<div class="under"><p>My coding agents share one Mac. runq puts their builds and tests in line, and runs what it can in throwaway virtual machines on two spare computers.</p><a class="go" href="/how-it-works/">See how it works</a></div></div>
+<div class="under"><p>My coding agents share one Mac. runq puts their builds and tests in line, and runs what it can in throwaway virtual machines on spare computers.</p><a class="go" href="/how-it-works/">See how it works</a></div></div>
 <figure class="day"><div class="scroll" tabindex="0" role="group" aria-label="Chart, scrolls sideways on small screens">${chart()}</div>
 <figcaption><output>Each bar is a real job from 23 and 24 December 2026, from the moment it was sent. Pale bars failed or were stopped. Point at one to read it.</output>
 <p>At 14:00, 29 jobs came in, and the typical one waited 24 minutes for the Mac. At 03:00, 91 came in, and the typical one that ran on the Mac started at once.</p></figcaption>
@@ -161,7 +161,7 @@ ${steps([
 <section><h2>Who decides</h2>
 ${table(["", "runq run", "runq send"], [
   ["Who decides", "runq, on the Mac", "The hub, on the small server"],
-  ["Where it runs", "Tests of listed projects: the workstation, else the Mac. All other jobs: the Mac, in line", "The workstation first, then the small server"],
+  ["Where it runs", "Tests of listed projects: the workstation, else the Mac. All other jobs: the Mac, in line", "The workstation"],
   ["The agent", "Waits for the result", "May stop. A message brings the result"],
   ["The Mac sleeps", "The job ends", "The job goes on"],
   ["The small server is off", "Works", "Does not work"],
@@ -169,7 +169,7 @@ ${table(["", "runq run", "runq send"], [
 <section><h2>The path of a job</h2>
 ${steps([
   ["Pack", "runq makes one archive of the files git tracks or would add. History, ignored files and secrets stay on the Mac. A file that looks like a secret stops the job."],
-  ["Find a place", "The workstation takes four jobs at once and the small server three. A project with long jobs never takes the last place."],
+  ["Find a place", "The workstation takes six jobs at once. The small server could take three, but takes none for now, because its fan is loud. A project with long jobs never takes the last place."],
   ["Install packages", "This happens outside the VM, and no package may run a script. The result is a disk that later jobs with the same lock file share."],
   ["Start a VM", "QEMU starts a machine with four processors, 4 GB of memory and no network card. An empty job takes about 8 seconds from start to end."],
   ["Run", "The server looks every second: is someone at the PC, is the disk nearly full, did the job write too much? Each of these ends it."],
@@ -181,7 +181,8 @@ ${steps([
 <div class="act" hidden><button type="button">Run a job</button><p role="status"></p></div></div></section>
 <section><h2>When does a pass count?</h2><p>Tests that go to the workstation by themselves must prove their pass. Otherwise they run again on the Mac.</p>
 <ul><li>The exit code is 0, and the test runner printed its own result.</li><li>No test was left out. A test may need something that only the Mac has.</li><li>The result came back whole.</li></ul>
-<p>After a failure, the test files that failed run first on the Mac. If they fail again, that is the answer. If they pass, the whole suite runs, because some tests fail only beside others.</p></section>
+<p>After a failure, the test files that failed run first on the Mac. If they fail again, that is the answer. If they pass, the whole suite runs, because some tests fail only beside others. The output names each test that passed only at the second try.</p>
+<p>A random test that found a breaking case stays failed. A second run would try other cases and hide it.</p></section>
 <section><h2>How the line decides</h2>
 <div class="two"><div><h3>Small is measured</h3><p>runq records the memory and processor time of each command, with everything it starts. A command is small after a run under 2.5 GB and 2.5 cores. An unknown command runs alone.</p></div>
 <div><h3>Order, with two exceptions</h3><p>The first in line starts first. A command that always takes under 30 seconds may pass, but each waiting job is passed three times at most.</p></div>
@@ -227,7 +228,7 @@ ${table(["", "Mac", "Workstation", "Small server"], [
 <p>A short job is faster on the Mac when nobody waits there. Sending it away pays off when there is a line.</p></section>
 <section><h2>Space and memory</h2>
 ${table(["", "Workstation", "Small server"], [
-  ["Most memory for jobs of 4 GB", "20 of 30 GB", "15 of 22 GB"],
+  ["Memory of all VMs, at 4 GB each", "24 of 31 GB", "none for now"],
   ["Disk", "9.2 GB", "7.3 GB"],
 ])}</section>
 <section><h2>Power</h2><p>Not measured. From the rated power of the two processors and their hours in use, my estimate is 0.8 kWh for the 18 hours. The rest of each computer comes on top.</p></section>
