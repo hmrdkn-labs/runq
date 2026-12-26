@@ -66,7 +66,7 @@ func Tell(ctx context.Context, t3 string) error {
 		if j.Ended == 0 || time.Since(time.Unix(j.Ended, 0)) < grace {
 			continue
 		}
-		if err = say(ctx, t3, from.Thread, line(j, from)); err == errLater {
+		if err = Say(ctx, t3, from.Thread, line(j, from)); err == errLater {
 			continue
 		} else if err != nil {
 			failed = err
@@ -112,7 +112,8 @@ func line(j hub.Job, from sent) string {
 // errLater: the thread has an open question, and T3 would take the line for its answer.
 var errLater = errors.New("the thread waits for an answer")
 
-func say(ctx context.Context, t3, to, text string) error {
+// Say sends a line to a T3 thread.
+func Say(ctx context.Context, t3, to, text string) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, t3, "thread", "show", to, "--messages", "1", "--json").Output()

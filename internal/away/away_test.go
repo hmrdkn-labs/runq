@@ -147,7 +147,7 @@ func TestCases(t *testing.T) {
 		"a passing test prints it":       {found + "(pass) shows its message [1.00ms]\nerror: x\n(fail) plain\n", []string{}},
 		"interrupted":                    {"error: Property interrupted after 9 tests\n{ seed: 3 }\n(fail) pairs\n", []string{}},
 	} {
-		if got := cases([]byte(c.output)); !slices.Equal(got, c.want) {
+		if got := Cases([]byte(c.output)); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %q", name, got)
 		}
 	}

@@ -204,7 +204,7 @@ func Run(ctx context.Context, name, top, dir string, t Tests, limit time.Duratio
 		return Result{Why: err.Error()}
 	case r.code != "0":
 		output := append(r.out, r.err...)
-		f := Result{Failed: true, Sent: true, Why: "the tests did not pass there", Tests: failures(output), Cases: cases(output), Output: output}
+		f := Result{Failed: true, Sent: true, Why: "the tests did not pass there", Tests: failures(output), Cases: Cases(output), Output: output}
 		if len(f.Cases) == 0 {
 			f.Again = t.again(top, output)
 		} else if err = t.print(r, stdout, stderr); err != nil { // this is the result
@@ -527,9 +527,9 @@ func failures(output []byte) []string {
 
 var failed = regexp.MustCompile(`(?m)^\(fail\) (.+?)(?: \[[\d.]+m?s\])?$`)
 
-// cases names the tests of fast-check that found a counterexample. A second run draws other cases, so
+// Cases names the tests of fast-check that found a counterexample. A second run draws other cases, so
 // its pass says nothing about this one. Only fast-check's own time limit may be the server's fault.
-func cases(output []byte) []string {
+func Cases(output []byte) []string {
 	found, from := []string{}, 0
 	for _, at := range verdict.FindAllSubmatchIndex(output, -1) {
 		block := output[from:at[0]]

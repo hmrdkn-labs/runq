@@ -45,8 +45,16 @@ func TestMain(m *testing.M) {
 		limit, _ := time.ParseDuration(os.Getenv("RUNQ_TEST_LIMIT"))
 		wait, _ := time.ParseDuration(os.Getenv("RUNQ_TEST_WAIT"))
 		window, _ := time.ParseDuration(os.Getenv("RUNQ_TEST_WINDOW"))
+		settle, _ := time.ParseDuration(os.Getenv("RUNQ_TEST_SETTLE"))
 		os.Exit(Default().Run(os.Args[1:], Options{Class: class, Limit: limit, QueueLimit: wait, Poll: 20 * time.Millisecond, Grace: 300 * time.Millisecond, Log: os.Stderr,
-			Window: window,
+			Window: window, Settle: settle,
+			Strained: func() bool { _, err := os.Stat(os.Getenv("RUNQ_TEST_ROOM") + "-strained"); return err == nil },
+			Cases: func(output []byte) []string {
+				if strings.Contains(string(output), "counterexample") {
+					return []string{"a case"}
+				}
+				return nil
+			},
 			Blocked: func(_ func(int) bool, beside bool) (string, error) {
 				file := os.Getenv("RUNQ_TEST_ROOM")
 				if beside {
@@ -87,6 +95,7 @@ func newRig(t *testing.T) rig {
 	t.Setenv("CHECK_PROBE_BUSY", "true")
 	t.Setenv("RUNQ_TEST_LIMIT", "1m")
 	t.Setenv("RUNQ_TEST_WINDOW", "100ms")
+	t.Setenv("RUNQ_TEST_SETTLE", "1h")
 	t.Setenv("RUNQ_TEST_ROOM", filepath.Join(dir, "room"))
 	r := rig{t, dir, Default()}
 	t.Cleanup(func() { // after the commands below were killed
@@ -457,12 +466,13 @@ func (r rig) state(running, waiting int) func() bool {
 
 const small = "touch started; while [ ! -e ok ]; do sleep 0.05; done"
 
-// Small jobs run together. A big one that waits is not passed, has the Mac alone, and then the
+// With sharing off, small jobs run together only after a small run. A big one that waits is not passed, has the Mac alone, and then the
 // small ones behind it go on. heavy.sh's jobs count as big and need no change for it.
 func TestSmallTogether(t *testing.T) {
 	for _, kind := range []string{"runq", "heavy.sh"} {
 		t.Run(kind, func(t *testing.T) {
 			r := newRig(t)
+			r.q.Share("the old rules")
 			dirs := r.checkouts(4)
 			learn := r.runqIn(dirs[0], "test", small)
 			r.until("first run", r.state(1, 0))
@@ -482,7 +492,7 @@ func TestSmallTogether(t *testing.T) {
 			third := r.runqIn(dirs[2], "test", small)
 			r.until("two together", r.state(2, 0))
 
-			script := "[ $(ls -d ../*/repo/alone " + r.dir + "/alone 2>/dev/null | wc -l) = 0 ] && touch " + r.dir + "/big; while [ ! -e " + r.dir + "/end ]; do sleep 0.05; done; rm " + r.dir + "/big"
+			script := "[ $(ls -d ../*/repo/alone " + r.dir + "/alone 2>/dev/null | wc -l) = 0 ] && touch " + r.dir + "/big; while [ ! -e " + r.dir + "/end ]; do sleep 0.05; done; rm " + r.dir + "/big # make"
 			var big *exec.Cmd
 			if kind == "runq" {
 				big = r.runqIn(dirs[0], "build", script)
@@ -521,6 +531,7 @@ func TestSmallTogether(t *testing.T) {
 // Reasons to keep a small job waiting beside another.
 func TestSmallApart(t *testing.T) {
 	r := newRig(t)
+	r.q.Share("the old rules")
 	dirs := r.checkouts(3)
 	os.WriteFile(filepath.Join(dirs[2], "ok"), nil, 0644)
 	if code := r.code(r.runqIn(dirs[2], "test", small)); code != 0 {
@@ -529,9 +540,9 @@ func TestSmallApart(t *testing.T) {
 	first := r.runqIn(dirs[0], "test", small)
 	measured := func() bool { s, _ := (&Reader{Queue: r.q}).Read(); return len(s.Running) == 1 && s.Running[0].Measured }
 	r.until("first", measured)
-	refused := func(dir, class, want string) {
+	refused := func(dir, script, want string) {
 		t.Helper()
-		cmd := r.runqIn(dir, class, small)
+		cmd := r.runqIn(dir, "test", script)
 		got := ""
 		r.until("reason: "+want, func() bool {
 			s, _ := (&Reader{Queue: r.q}).Read()
@@ -546,14 +557,14 @@ func TestSmallApart(t *testing.T) {
 		cmd.Process.Signal(syscall.SIGTERM)
 		r.code(cmd)
 	}
-	refused(dirs[0], "test", "another job of this checkout is running")
-	refused(dirs[1], "browser", "a heavy job is running")
+	refused(dirs[0], small, "another job of this checkout is running")
+	refused(dirs[1], small+" # ui.mjs", "a heavy job is running")
 	os.WriteFile(r.path("room-beside"), []byte("free memory is 39%, under 40%"), 0644)
-	refused(dirs[1], "test", "free memory is 39%, under 40%")
+	refused(dirs[1], small, "free memory is 39%, under 40%")
 	os.Remove(r.path("room-beside"))
 	first.Process.Kill()
 	first.Wait()
-	refused(dirs[1], "test", "a job whose runq was killed still runs, and nothing measures it")
+	refused(dirs[1], small, "a job whose runq was killed still runs, and nothing measures it")
 	os.WriteFile(filepath.Join(dirs[0], "ok"), nil, 0644)
 	r.until("queue empty", r.state(0, 0))
 
@@ -561,12 +572,13 @@ func TestSmallApart(t *testing.T) {
 	os.Remove(filepath.Join(dirs[0], "ok"))
 	r.runqIn(dirs[0], "test", small)
 	r.until("another", r.state(1, 0))
-	refused(dirs[1], "test", "a job has just started; measuring it first")
+	refused(dirs[1], small, "a job has just started; measuring it first")
 }
 
 // If runq is killed, its small job still keeps big ones out, and stays on the page.
 func TestSmallSupervisorKilled(t *testing.T) {
 	r := newRig(t)
+	r.q.Share("the old rules")
 	dirs := r.checkouts(3)
 	os.WriteFile(filepath.Join(dirs[2], "ok"), nil, 0644)
 	r.code(r.runqIn(dirs[2], "test", small))
@@ -622,7 +634,7 @@ func TestJobFilesWithoutHolder(t *testing.T) {
 	r.until("a small job starts", r.state(1, 0))
 }
 
-// A small run that starts a compiler says nothing about the next one.
+// A small run that starts a compiler says nothing about the next one, which starts alone.
 func TestBigIsRemembered(t *testing.T) {
 	r := newRig(t)
 	self, _ := os.ReadFile(os.Args[0])
@@ -636,7 +648,7 @@ func TestBigIsRemembered(t *testing.T) {
 				t.Fatal(code)
 			}
 		}
-		if j := r.q.history()[2*i+1]; j.Big != "it starts rustc" || j.Light || j.PeakMB == 0 {
+		if j := r.q.history()[2*i+1]; j.Starts != "rustc" || j.Big != "" || j.Light || j.PeakMB == 0 {
 			t.Fatalf("%+v", j)
 		}
 	}
@@ -917,7 +929,7 @@ func TestQuickPasses(t *testing.T) {
 	os.Remove(r.path("order"))
 	hold := r.runq("build", "touch started; while [ ! -e go ]; do sleep 0.05; done")
 	r.until("start", r.exists("started"))
-	large := r.runq("browser", "echo large >>"+r.path("order"))
+	large := r.runq("browser", "echo large >>"+r.path("order")+" # ui.mjs")
 	r.until("the large one waits", r.waiting(1))
 	time.Sleep(1100 * time.Millisecond) // the queue keeps whole seconds
 	all := []*exec.Cmd{hold, large}

@@ -1,10 +1,12 @@
 package queue
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"iter"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,29 +17,112 @@ import (
 	"time"
 )
 
-// A light job may run beside other light jobs. These limits come from the whole test run of one project,
-// the largest that should count: 2.0 GB and 1.1 cores. Its browser checks take 4.4 GB and 4.4 cores.
+// A light job stays under these limits. They come from the whole test run of one project, the largest that
+// should count: 2.0 GB and 1.1 cores. Its picture checks take 4.4 GB and 4.4 cores.
 const (
 	lightMemory = 2500 // MB, the job's whole family
 	lightCores  = 2.5
 	lightJobs   = 4 // at once
+	lightRuns   = 3 // so many light runs, and others need not wait until it is measured
 )
 
 // fillers are programs that take every core, or whose short run says nothing about the next one: a
 // build with nothing to do is small, and the same command can fill the Mac an hour later.
 var fillers = regexp.MustCompile(`(?i)^(xcodebuild|swift.*|rustc|cargo.*|bazel.*|go|compile|link|clang.*|ninja|make|cmake|simctl|qemu.*)$`)
 
-// alone says why this job must have the Mac to itself, or "" when it is light. What a command did
-// before decides; before its first run only a plain test runner is known to be small.
+// pictures compares screenshots. A neighbour may change its timing, and so its pictures.
+const pictures = "ui.mjs"
+
+// verdict is what is known of a job before it starts.
+type verdict struct {
+	alone  string // why it cannot start beside another job, or ""
+	closed bool   // and no job may start beside it either, however small it stays
+	runs   int    // light ones that ended, of the last five
+}
+
+func (v verdict) known() bool { return v.runs >= lightRuns }
+
+// judge decides by the command and its last five runs. A command that is new may start beside others:
+// it is measured while it runs, and nobody joins it until it has stayed light for a while.
+func judge(j Job, argv []string, history []Job) verdict {
+	v := verdict{}
+	for word := range words(argv) {
+		if word == pictures {
+			return verdict{alone: "it compares pictures", closed: true}
+		}
+		if v.alone == "" && fillers.MatchString(word) {
+			v.alone = "it names " + word
+		}
+	}
+	finished, seen := false, 0
+	for _, old := range slices.Backward(history) {
+		if old.Key != j.Key || old.Started == 0 || old.On != "" {
+			continue
+		}
+		if size := old.large(); size != "" {
+			return verdict{alone: "its last runs were large: " + size, closed: true}
+		}
+		if tool := old.tool(); v.alone == "" && fillers.MatchString(tool) {
+			v.alone = "it starts " + tool
+		}
+		finished = finished || old.Outcome == "finished"
+		if old.Outcome == "finished" || old.Outcome == "failed" {
+			v.runs++
+		}
+		if seen++; seen == 5 {
+			break
+		}
+	}
+	if !finished {
+		v.runs = 0
+	}
+	return v
+}
+
+// large says what a job took too much of, or "".
+func (j Job) large() string {
+	switch {
+	case j.Big != "" && !strings.HasPrefix(j.Big, oldTool):
+		return j.Big
+	case j.PeakMB > lightMemory:
+		return fmt.Sprintf("%.1f GB of memory", float64(j.PeakMB)/1000)
+	case j.Cores > lightCores:
+		return fmt.Sprintf("%.1f cores", j.Cores)
+	}
+	return ""
+}
+
+const oldTool = "it starts " // how Big named a tool until 2026-12-26
+
+func (j Job) tool() string {
+	if name, ok := strings.CutPrefix(j.Big, oldTool); ok {
+		return name
+	}
+	return j.Starts
+}
+
+// words are the names of programs and files in a command, also inside a script for a shell.
+func words(argv []string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for _, a := range argv {
+			for _, word := range strings.FieldsFunc(a, func(r rune) bool { return strings.ContainsRune(" \t\n;|&()<>\"'`=$", r) }) {
+				if !yield(filepath.Base(word)) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// alone is the rule of before 2026-12-26, for when sharing is off. It says why this job must have the
+// Mac to itself, or "" when it is light. Before its first run only a plain test runner counts as light.
 func alone(j Job, argv []string, history []Job) string {
 	if j.Class == "browser" {
-		return "browser checks run alone" // another job may change their timing, and so their pictures
+		return "browser checks run alone"
 	}
-	for _, a := range argv {
-		for _, word := range strings.FieldsFunc(a, func(r rune) bool { return strings.ContainsRune(" \t\n;|&()<>\"'`=$", r) }) {
-			if fillers.MatchString(filepath.Base(word)) {
-				return "it names " + filepath.Base(word)
-			}
+	for word := range words(argv) {
+		if fillers.MatchString(word) {
+			return "it names " + word
 		}
 	}
 	known, seen := false, 0
@@ -45,8 +130,11 @@ func alone(j Job, argv []string, history []Job) string {
 		if old.Key != j.Key || old.Started == 0 || old.On != "" {
 			continue
 		}
-		if old.Big != "" {
-			return "its last runs were large: " + old.Big
+		if size := old.large(); size != "" {
+			return "its last runs were large: " + size
+		}
+		if tool := old.tool(); tool != "" {
+			return "it starts " + tool
 		}
 		known = known || old.Outcome == "finished"
 		if seen++; seen == 5 {
@@ -58,6 +146,70 @@ func alone(j Job, argv []string, history []Job) string {
 	}
 	return "its size is not known yet"
 }
+
+func (q Queue) switchFile() string { return filepath.Join(q.dir(), "sharing-off") }
+
+// Off says why sharing is off, or "" while it is on.
+func (q Queue) Off() string {
+	b, err := os.ReadFile(q.switchFile())
+	if err != nil {
+		return ""
+	}
+	return cmp.Or(strings.TrimSpace(string(b)), "no reason given")
+}
+
+// byItself ends the reason when runq turned sharing off, not a person.
+const byItself = ": macOS reported that memory is short"
+
+// TellOff calls say once with the reason after runq turned sharing off by itself.
+func (q Queue) TellOff(say func(why string) error) error {
+	why, told := q.Off(), q.switchFile()+".told"
+	if b, _ := os.ReadFile(told); !strings.HasSuffix(why, byItself) || string(b) == why {
+		return nil
+	}
+	if err := say(why); err != nil {
+		return err
+	}
+	return replace(told, []byte(why))
+}
+
+// Share turns sharing on with an empty why, else off. Every waiter looks before it starts.
+func (q Queue) Share(why string) error {
+	if why != "" {
+		return q.guarded(func() error { return replace(q.switchFile(), []byte(why+"\n")) })
+	}
+	if err := os.Remove(q.switchFile()); !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// neighbours names the jobs that had this Mac at the same time as j, which ends now.
+func (q Queue) neighbours(j Job) string {
+	table, err := processes()
+	if err != nil {
+		return ""
+	}
+	names, seen, now := []string{}, map[int]bool{j.Holder: true}, time.Now().Unix()
+	add := func(o Job, end int64) {
+		// Times are whole seconds: a job that ended in the second in which this one began came before it.
+		if o.On == "" && o.Holder > 1 && !seen[o.Holder] && o.Started > 0 && o.Started < max(now, j.Started+1) && end > j.Started {
+			seen[o.Holder] = true
+			names = append(names, strings.TrimSpace(o.Project+" "+o.Class)+" "+o.Key)
+		}
+	}
+	for _, f := range q.jobFiles() {
+		// Its command may have ended while its runq still writes the record.
+		if o, ok := readJob(f); ok && (table[o.PID].started > 0 && table[o.PID].started <= o.Queued+1 || table[o.Holder].started > 0 && table[o.Holder].started <= o.Started+1) {
+			add(o, now+1)
+		}
+	}
+	for _, o := range q.history() {
+		add(o, o.Finished)
+	}
+	return strings.Join(names, ", ")
+}
+
 func plainTests(argv []string) bool {
 	command := strings.Join(argv, " ")
 	if len(argv) > 2 && shell.MatchString(filepath.Base(argv[0])) && argv[1] == "-c" {
@@ -213,20 +365,25 @@ func (q Queue) OthersWait(project string) bool {
 	return slices.ContainsFunc(wait, func(j Job) bool { return j.Project != project })
 }
 
-// beside says why a light job cannot start next to the running ones.
-func beside(j Job, running []Job, table map[int]process) string {
+// beside says why a job that may share cannot start next to the running ones.
+func beside(j Job, running []Job, table map[int]process, off bool) string {
 	for _, r := range running {
 		switch {
-		case !r.Light:
+		case off && (!r.Light || r.Starts != ""):
 			return "a heavy job is running"
 		case r.Big != "":
 			return "a job that runs now is larger than expected"
+		case !r.Shares && r.Light:
+			return "a job has just started; measuring it first"
+		case !r.Shares:
+			return "a heavy job is running"
 		case r.Checkout == j.Checkout:
 			return "another job of this checkout is running"
+		case r.Key == j.Key && !off:
+			// Both may use one fixed port, and the second would test the first one's server.
+			return "the same command runs in another checkout"
 		case table[r.PID].started == 0:
 			return "a job whose runq was killed still runs, and nothing measures it"
-		case !r.Measured:
-			return "a job has just started; measuring it first"
 		}
 	}
 	if len(running) >= lightJobs {
@@ -241,7 +398,11 @@ type usage struct {
 	peak     int64         // MB
 	cores    float64
 	big      string
-	measured bool // over one whole window
+	starts   string        // the build tool or browser among its programs
+	measured bool          // over one whole window
+	settle   time.Duration // to stay light before others may join
+	settled  bool
+	began    time.Time
 	looked   time.Time
 	at       time.Time
 	cpu      map[int]float64
@@ -251,14 +412,19 @@ type usage struct {
 // may become a compiler.
 func (u *usage) look(members map[int]int64, table map[int]process) {
 	for pid := range members {
-		if name := table[pid].name; fillers.MatchString(name) || browser.MatchString(name) {
-			u.mark("it starts " + name)
+		// A build tool says more about the next run than a browser.
+		if name := table[pid].name; !fillers.MatchString(u.starts) && (fillers.MatchString(name) || u.starts == "" && browser.MatchString(name)) {
+			u.starts = name
 		}
+	}
+	if u.began.IsZero() {
+		u.began = time.Now()
 	}
 	if time.Since(u.looked) >= u.window/4 {
 		u.looked = time.Now()
 		u.measure(members)
 	}
+	u.settled = u.settled || u.measured && time.Since(u.began) >= u.settle
 }
 func (u *usage) mark(why string) {
 	if u.big == "" {

@@ -18,12 +18,14 @@ A job queue for a Mac full of coding agents. It runs their builds and tests in t
 runq run --class test -- bun test    # waits its turn, or runs in a VM on another machine
 runq send -- bun test                # hands the job over, so the agent and the Mac may stop
 runq status                          # what runs, what waits and why
+runq share off                       # stops small jobs from running side by side
 ```
 
 ## What it does
 
-- **Keeps one line on the Mac.** Large jobs run alone, small ones side by side. runq measures each command,
-  so nobody has to say how large it is. There is no daemon: the line is a folder of tickets and a file lock.
+- **Keeps one line on the Mac.** Large jobs run alone, up to four small ones side by side. runq measures each
+  command, so nobody has to say how large it is. A test that fails beside another job runs once more, alone.
+  There is no daemon: the line is a folder of tickets and a file lock.
 - **Sends tests away.** Tests of listed projects run on a workstation while nobody uses it. A pass there
   counts only when the output proves that everything ran.
 - **Lets the agent leave.** A small server keeps sent jobs and their results, also while the Mac sleeps.

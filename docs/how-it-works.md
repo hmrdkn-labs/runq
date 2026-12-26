@@ -66,6 +66,29 @@ flowchart LR
 7. **Remove everything.** What the VM wrote was in a file without a name, which the system deletes with the
    VM, also after a crash. The next job starts from the same image.
 
+## The line on the Mac
+
+Jobs that stay here wait in one line. A large job runs alone. Since 2026-12-26 up to four small ones run
+side by side, by what they really use and not by their class:
+
+- **Small** means under 2.5 GB and 2.5 cores, with everything the job starts.
+- **Others may join** once a job has stayed small for 30 seconds, or at once when its last three runs were
+  small. At least 40% of memory must be free on the Mac, and the load below its number of cores.
+- **Alone:** commands that were large lately, picture checks (`ui.mjs`), and jobs that read their input
+  from a pipe. A build starts alone, and others may join if it stays small.
+- **Never together:** two jobs of one checkout, or the same command in two checkouts. Both may use one
+  fixed port, and the second would test the first one's server.
+- **Order:** the first in line starts first. A command that always took under 30 seconds may pass, but each
+  waiting job is passed three times at most.
+
+A test or browser job that fails beside others runs once more, alone, so its command must be safe to
+repeat. If it passes then, the output says "passed at the second try". The failure stands when a random
+test found a case that breaks it, or when `runq` could not read what the first run printed. Builds and
+installs never run again by themselves.
+
+Each record names the neighbours of its job. `runq share off` brings back the rules of before, for the next
+job that starts. `runq` does it by itself when macOS reports that memory is short.
+
 ## What it costs
 
 Measured on 2026-12-24 at 06:45, over the 18.2 hours before. Jobs sent with `runq send` are not in these
@@ -136,8 +159,8 @@ most 5 GB. One job's archive is 27 to 29 MB in two web apps.
 
 ### What we took on
 
-- **Code to maintain:** about 3,100 lines for packing, servers and hub, and 1,500 lines of tests, besides
-  the queue itself.
+- **Code to maintain:** about 3,300 lines for packing, servers and hub and 2,400 for the queue, and 2,900
+  lines of tests.
 - **Trust:** source code of four repos is on two more machines while a job runs. homelab has one key to the
   workstation, which can only start `runq-gate`. `scripts/check-gate` shows what it cannot do.
 - **Linux instead of macOS:** a test that needs the Mac fails there. Nothing that needs a network works.
@@ -156,6 +179,7 @@ cat ~/.cache/check/heavy.lock.queue/all-*.jsonl |
 | Do this | How |
 |---|---|
 | See what runs and waits | `runq status`, `runq jobs` |
+| Stop small jobs from running side by side | `runq share off`, and `runq share on` |
 | Keep one job on the Mac | `RUNQ_HERE=1` before the command |
 | Change how many jobs a server takes | `echo 6 >~/.cache/runq-away/slots` there, as user `runq`. With 0 the running ones end first |
 | Switch a server off, and stop its jobs | `touch ~/.cache/runq-away/stop` there, as user `runq` |

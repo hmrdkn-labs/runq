@@ -28,7 +28,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const historySize = 300
+const (
+	historySize = 1000 // enough to know a command again after a day
+	recentSize  = 300  // of them for the page
+)
 
 // Job is what the page and `runq status` may show. It never holds arguments or environment.
 type Job struct {
@@ -49,19 +52,24 @@ type Job struct {
 	Key      string  `json:"key,omitempty"`      // the same for one command in every checkout
 	Checkout string  `json:"checkout,omitempty"` // a hash of its folder
 	Content  string  `json:"content,omitempty"`  // a hash of its files when the job began
-	Light    bool    `json:"light,omitempty"`    // may run beside other light jobs
+	Light    bool    `json:"light,omitempty"`    // may start beside others
+	Shares   bool    `json:"shares,omitempty"`   // others may start beside it now
 	Measured bool    `json:"measured,omitempty"` // long enough to know its cores
-	Big      string  `json:"big,omitempty"`      // why it should have the Mac to itself
+	Big      string  `json:"big,omitempty"`      // what it took too much of. Until 2026-12-26 also "it starts <tool>"
+	Starts   string  `json:"starts,omitempty"`   // the build tool or browser it starts
+	Beside   string  `json:"beside,omitempty"`   // the jobs that ran at the same time: project, class and key
+	Again    bool    `json:"again,omitempty"`    // alone, because it failed beside others
 	PeakMB   int64   `json:"peak_mb,omitempty"`
 	Cores    float64 `json:"cores,omitempty"` // the most over some seconds
 }
 
 type State struct {
-	Running []Job `json:"running"` // more than one only when all are light
-	Waiting []Job `json:"waiting"`
-	Outside []Job `json:"outside"` // heavy jobs that did not ask for a turn
-	Away    []Job `json:"away"`    // on another machine
-	Recent  []Job `json:"recent"`
+	Running []Job  `json:"running"` // more than one only when all are light
+	Waiting []Job  `json:"waiting"`
+	Outside []Job  `json:"outside"` // heavy jobs that did not ask for a turn
+	Away    []Job  `json:"away"`    // on another machine
+	Recent  []Job  `json:"recent"`
+	Off     string `json:"sharing_off,omitempty"` // since when and why small jobs do not share
 }
 
 type Queue struct{ Lock string }
@@ -285,7 +293,6 @@ func (q Queue) save(j Job) {
 	replace(q.jobFile(j.PID), b)
 }
 func (q Queue) finish(j Job) {
-	os.Remove(q.jobFile(j.PID))
 	q.guarded(func() error {
 		// Every job ever, for comparing weeks: some 10 MB a month. The line goes out in one write.
 		if f, err := os.OpenFile(filepath.Join(q.dir(), "all-"+time.Now().Format("2006-01")+".jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644); err == nil {
@@ -311,6 +318,7 @@ func (q Queue) finish(j Job) {
 		}
 		return replace(filepath.Join(q.dir(), "history.jsonl"), b)
 	})
+	os.Remove(q.jobFile(j.PID)) // last, so that a job is always in one of the two: neighbours looks here first
 }
 func readJob(path string) (Job, bool) {
 	var j Job
@@ -433,7 +441,9 @@ func (r *Reader) Read() (State, error) {
 		}
 	}
 	r.seen = seen
+	state.Off = r.Queue.Off()
 	state.Recent = r.Queue.history()
+	state.Recent = state.Recent[max(0, len(state.Recent)-recentSize):]
 	slices.Reverse(state.Recent)
 	return state, nil
 }

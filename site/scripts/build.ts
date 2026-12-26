@@ -139,7 +139,7 @@ const pages: Page[] = [
 <div><h3>A wrong pass is worse than a wait</h3><p>A test that passes on another machine by mistake hides a bug. runq counts a pass only when the output proves that everything ran.</p></div></div></section>
 <section><h2>What it does</h2>
 ${steps([
-  ["Keeps one line", "Large jobs run alone. Small ones run together. runq measures each command, so nobody has to say how large it is."],
+  ["Keeps one line", "Large jobs run alone. Up to four small ones run side by side. runq measures each command, so nobody has to say how large it is."],
   ["Sends tests away", "Tests of listed projects go to the workstation by themselves. When it is full or in use, they run on the Mac as before."],
   ["Lets the agent leave", "<code>runq send</code> hands a job to a small server that is always on. The agent stops, and a message wakes it with the result."],
   ["Leaves nothing behind", "Every job gets a new virtual machine without a network. When the job ends, everything it wrote is gone."],
@@ -184,10 +184,15 @@ ${steps([
 <p>After a failure, the test files that failed run first on the Mac. If they fail again, that is the answer. If they pass, the whole suite runs, because some tests fail only beside others. The output names each test that passed only at the second try.</p>
 <p>A random test that found a breaking case stays failed. A second run would try other cases and hide it.</p></section>
 <section><h2>How the line decides</h2>
-<div class="two"><div><h3>Small is measured</h3><p>runq records the memory and processor time of each command, with everything it starts. A command is small after a run under 2.5 GB and 2.5 cores. An unknown command runs alone.</p></div>
+<div class="two"><div><h3>Small is measured</h3><p>runq records the memory and processor time of each command, with everything it starts. A job is small while it stays under 2.5 GB and 2.5 cores.</p></div>
+<div><h3>Small jobs share</h3><p>Another job may join once the first has stayed small for 30 seconds, or at once when its last three runs were small. The Mac must have 40% of its memory free, and a load below its number of cores.</p></div>
 <div><h3>Order, with two exceptions</h3><p>The first in line starts first. A command that always takes under 30 seconds may pass, but each waiting job is passed three times at most.</p></div>
+<div><h3>What never shares</h3><p>Commands that were large lately and checks that compare pictures run alone. A build starts alone, and others may join if it stays small. Two jobs of one checkout never run together, and neither does the same command in two checkouts.</p></div>
 <div><h3>No service on the Mac</h3><p>The line is a folder with numbered tickets and a file lock. Nothing runs in the background, so nothing can be down.</p></div>
-<div><h3>Nothing left running</h3><p>When a job is cancelled, every process it started ends too, even one that tried to detach.</p></div></div></section>`,
+<div><h3>Nothing left running</h3><p>When a job is cancelled, every process it started ends too, even one that tried to detach.</p></div></div></section>
+<section><h2>When a small job fails beside another</h2><p>The other job may have slowed it down. So a test or browser job that failed runs once more, alone.</p>
+<ul><li>If it fails again, that is the answer.</li><li>If it passes, the output says that it passed only at the second try.</li><li>If runq could not read what the first run printed, the failure stands.</li><li>If a random test found a breaking case, the failure stands, and nothing runs again.</li></ul>
+<p>Builds and installs never run again by themselves, because the first run may have changed something. When macOS reports that memory is short, sharing turns itself off.</p></section>`,
     next: ["security", "commands"],
   },
   {
@@ -232,19 +237,19 @@ ${table(["", "Workstation", "Small server"], [
   ["Disk", "9.2 GB", "7.3 GB"],
 ])}</section>
 <section><h2>Power</h2><p>Not measured. From the rated power of the two processors and their hours in use, my estimate is 0.8 kWh for the 18 hours. The rest of each computer comes on top.</p></section>
-<section><h2>Upkeep</h2><p>About 3,100 lines of Go and shell for the servers and the packing, and 1,500 lines of tests. The queue on the Mac is separate. This is the largest cost: a hosted runner would be somebody else's code to fix.</p></section>`,
+<section><h2>Upkeep</h2><p>About 5,700 lines of Go and shell, and 2,900 lines of tests. The queue on the Mac is 2,400 of those lines, and the rest is for the servers and the packing. This is the largest cost: a hosted runner would be somebody else's code to fix.</p></section>`,
     next: ["commands", "how-it-works"],
   },
   {
     path: "commands",
     name: "Commands",
     title: "runq commands",
-    about: "The runq command line: run, send, wait, log, cancel, jobs and status.",
+    about: "The runq command line: run, send, wait, log, cancel, jobs, status and share.",
     body: `${top("Commands", "One program with a few words. Its exit code is the exit code of your command.")}
 <section><h2>Run a job and wait</h2>
 <pre><code><b>runq run</b> --class test -- bun test
 <b>runq run</b> --class build --limit 30m -- swift build</code></pre>
-<p>The class is build, test, browser or install. Browser jobs always run alone, so that their pictures stay the same.</p></section>
+<p>The class is build, test, browser or install. A test or browser job may run twice, if it fails beside another job. So its command must be safe to repeat.</p></section>
 <section><h2>Run it in a VM</h2>
 <pre><code><b>runq run</b> --class browser --image current --bring shots -- bun check.ts</code></pre>
 <p>The job runs in a new Linux VM with a copy of this folder. New files in <code>shots</code> come back. It never falls back to the Mac, which would draw other pictures.</p></section>
@@ -258,6 +263,11 @@ ${table(["", "Workstation", "Small server"], [
 <section><h2>See the line</h2>
 <pre><code><b>runq status</b></code></pre>
 <p>It shows what runs, what waits and why. Arguments are never shown, because they may hold secrets.</p></section>
+<section><h2>Stop jobs from sharing</h2>
+<pre><code><b>runq share</b> off    # stricter rules, for the next job that starts
+<b>runq share</b> on
+<b>runq share</b>        # shows if it is on</code></pre>
+<p>When it is off, new commands, browser jobs and builds run alone.</p></section>
 <section><h2>Can I use it?</h2><p>The line on the Mac works alone. The virtual machines need your own servers, and their names are part of the code. The <a href="https://github.com/hmrdkn-labs/runq">source on GitHub</a> says what to change. It is free to use under the MIT licence.</p>
 <p>It is written in Go and shell, and runs on macOS and Linux. It has nothing to do with the older project of the same name that runs Docker images in QEMU.</p></section>`,
     next: ["how-it-works", "security"],

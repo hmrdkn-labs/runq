@@ -2,6 +2,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,21 +24,26 @@ import (
 	"github.com/hmrdkn-labs/runq/internal/queue"
 )
 
-const usage = `runq gives heavy jobs their turn on this Mac, first come, first served: a large job alone, small
+const usage = `runq gives heavy jobs their turn on this Mac, first come, first served: large jobs alone, small
 ones side by side.
 
   runq run [--class build|test|browser|install] [--limit 2h] [--wait 0] -- <command> [arguments]
   runq run --image current [--bring <folder>] ... -- <command>    in a VM on a server, never here
   runq status [--json]
+  runq share [on | off [reason]]    small jobs side by side, or by the rules of before 2026-12-26
 
   runq send [--limit 30m] [--class test] [--bring <folder>] ... -- <command>    the same without this Mac: it may sleep
   runq wait <id> | log <id> | cancel <id>
   runq jobs [--json]
 
 It waits while another heavy job runs, or while memory, disk or processor is short, and says why.
-A command is small once a run of it stayed small and started no compiler or browser. A plain test
-runner such as "bun test" is small from the start, class browser never. A second job starts only with
-40% of memory free and a load under the core count, and never passes a job that waits before it.
+A job is small while it stays under 2.5 GB and 2.5 cores. Others start beside it once it has been small
+for 30 seconds, or at once when its last three runs were, but only with 40% of memory free and a load
+under the core count, at most four together and one per checkout. A build starts alone. Picture checks
+(ui.mjs), commands that were large lately and jobs that read their input from a pipe stay alone.
+A test or browser job that fails beside others runs once more, alone. If it passes then, a line says
+"passed at the second try"; when runq could not read what it printed first, because that went through a
+pipe, the failure stands. Builds and installs are never started again.
 A build tool, a test browser or a large test program started without runq counts as a heavy job.
 It returns the command's exit code; 124 means a time limit was reached.
 --class browser also closes browsers the command left open.
@@ -82,6 +88,8 @@ func main() {
 		fail("%v", syscall.Exec(self, []string{"runq", "job"}, append(slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, hidden+"=") }), hidden+"="+string(b))))
 	case len(args) > 0 && args[0] == "status":
 		status(len(args) > 1 && args[1] == "--json")
+	case len(args) > 0 && args[0] == "share":
+		share(args[1:])
 	case len(args) > 0 && args[0] == "send":
 		os.Exit(send(args[1:]))
 	case len(args) == 2 && (args[0] == "wait" || args[0] == "log" || args[0] == "cancel"):
@@ -106,7 +114,8 @@ type inImage struct {
 
 func parse(args []string) ([]string, queue.Options, inImage) {
 	var vm inImage
-	o := queue.Options{Poll: 2 * time.Second, Grace: 5 * time.Second, Window: 8 * time.Second, Blocked: queue.Room, Log: os.Stderr}
+	o := queue.Options{Poll: 2 * time.Second, Grace: 5 * time.Second, Window: 8 * time.Second, Settle: 30 * time.Second,
+		Blocked: queue.Room, Strained: queue.Strained, Cases: away.Cases, Log: os.Stderr}
 	f := flag.NewFlagSet("runq run", flag.ExitOnError)
 	f.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	f.StringVar(&o.Class, "class", "build", "")
@@ -465,6 +474,29 @@ func keep(output []byte) string {
 	return path
 }
 
+// share shows or turns the switch for small jobs side by side.
+func share(args []string) {
+	q := queue.Default()
+	var err error
+	switch {
+	case len(args) == 0:
+	case args[0] == "on" && len(args) == 1:
+		err = q.Share("")
+	case args[0] == "off":
+		err = q.Share(time.Now().Format("2006-01-02 15:04") + ": " + cmp.Or(strings.Join(args[1:], " "), "turned off by hand"))
+	default:
+		fail("runq share [on | off [reason]]")
+	}
+	if err != nil {
+		fail("%v", err)
+	}
+	if why := q.Off(); why != "" {
+		fmt.Println("Sharing is off since " + why)
+	} else {
+		fmt.Println("Sharing is on")
+	}
+}
+
 func status(asJSON bool) {
 	r := queue.Reader{Queue: queue.Default()}
 	s, err := r.Read()
@@ -478,6 +510,9 @@ func status(asJSON bool) {
 	since := func(at int64) time.Duration { return time.Since(time.Unix(at, 0)).Round(time.Second) }
 	label := func(j queue.Job) string {
 		return strings.Join(slices.DeleteFunc([]string{j.Project, j.Class, j.Command}, func(s string) bool { return s == "" }), ", ")
+	}
+	if why := r.Queue.Off(); why != "" {
+		fmt.Println("Sharing is off since " + why)
 	}
 	if len(s.Running) == 0 {
 		fmt.Println("Running: nothing")
